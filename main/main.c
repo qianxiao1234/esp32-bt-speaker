@@ -43,6 +43,21 @@ static char pend_artist[160] = "";
 static int song_pending = 0;  /* set on track change, allow one song refresh */
 static volatile int g_lyric_reset = 0;  /* set when a new lyric line arrives */
 
+/* Find " — " (em dash U+2014, UTF-8 E2 80 94) used by Qishui Music. */
+static char* find_emdash_sep(char* str)
+{
+    size_t len = strlen(str);
+    for (size_t i = 0; i + 4 < len; i++) {
+        if ((unsigned char)str[i]   == 0x20 &&
+            (unsigned char)str[i+1] == 0xE2 &&
+            (unsigned char)str[i+2] == 0x80 &&
+            (unsigned char)str[i+3] == 0x94 &&
+            (unsigned char)str[i+4] == 0x20)
+            return str + i;
+    }
+    return NULL;
+}
+
 static void commit_meta_pair(void)
 {
     /* Only commit when both attributes have arrived; otherwise a lyric
@@ -55,23 +70,25 @@ static void commit_meta_pair(void)
          Kugou   : "singer-song"    (tight dash,  singer FIRST)
        Only the lyric changes line by line -- NEVER rewrite song/artist unless
        still empty (prevents flicker/garble and position swaps). */
-    char* sep = strstr(pend_artist, " - ");   /* NetEase: song - singer */
-    int netease = (sep != NULL);
-    if (!netease) {
-        sep = strchr(pend_artist, '-');       /* Kugou: singer-song */
-    }
+    /* sep_kind: 1=NetEase "song - singer", 2=Qishui "song — singer",
+                 3=Kugou "singer-song" */
+    char* sep = strstr(pend_artist, " - ");
+    int sep_kind = sep ? 1 : 0;
+    if (!sep) { sep = find_emdash_sep(pend_artist); sep_kind = sep ? 2 : 0; }
+    if (!sep) { sep = strchr(pend_artist, '-');     sep_kind = sep ? 3 : 0; }
     if (sep) {
         snprintf(s_lyric, sizeof(s_lyric), "%s", pend_title);
         g_lyric_reset = 1;
         if (song_pending || !s_title[0] || !s_artist[0]) {
             song_pending = 0;
             *sep = 0;
-            if (netease) {
-                snprintf(s_title,  sizeof(s_title),  "%s", pend_artist);
-                snprintf(s_artist, sizeof(s_artist), "%s", sep + 3);
-            } else {
+            if (sep_kind == 3) {              /* Kugou: singer-song */
                 snprintf(s_artist, sizeof(s_artist), "%s", pend_artist);
                 snprintf(s_title,  sizeof(s_title),  "%s", sep + 1);
+            } else {                          /* NetEase/Qishui: song - singer */
+                snprintf(s_title,  sizeof(s_title),  "%s", pend_artist);
+                snprintf(s_artist, sizeof(s_artist), "%s",
+                         sep + (sep_kind == 2 ? 5 : 3));  /* skip " — " / " - " */
             }
         }
     } else {
