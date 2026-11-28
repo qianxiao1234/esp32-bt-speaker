@@ -42,6 +42,7 @@ static char pend_title[160] = "";
 static char pend_artist[160] = "";
 static int song_pending = 0;  /* set on track change, allow one song refresh */
 static volatile int g_lyric_reset = 0;  /* set when a new lyric line arrives */
+static int s_lyric_mode = 0;  /* 1 = ARTIST frames carry "song - singer"; TITLE is lyric */
 
 /* Find " — " (em dash U+2014, UTF-8 E2 80 94) used by Qishui Music. */
 static char* find_emdash_sep(char* str)
@@ -77,6 +78,7 @@ static void commit_meta_pair(void)
     if (!sep) { sep = find_emdash_sep(pend_artist); sep_kind = sep ? 2 : 0; }
     if (!sep) { sep = strchr(pend_artist, '-');     sep_kind = sep ? 3 : 0; }
     if (sep) {
+        s_lyric_mode = 1;  /* remember: from now on TITLE alone is a lyric line */
         snprintf(s_lyric, sizeof(s_lyric), "%s", pend_title);
         g_lyric_reset = 1;
         if (song_pending || !s_title[0] || !s_artist[0]) {
@@ -92,8 +94,8 @@ static void commit_meta_pair(void)
             }
         }
     } else {
-        /* Normal frame: TITLE = song, ARTIST = singer.
-           Song/artist only change when they actually differ (track change). */
+        /* Normal frame: TITLE = song, ARTIST = singer. */
+        s_lyric_mode = 0;
         if (strcmp(s_title, pend_title) != 0)
             snprintf(s_title, sizeof(s_title), "%s", pend_title);
         if (strcmp(s_artist, pend_artist) != 0)
@@ -193,6 +195,15 @@ static void store_metadata(uint8_t id, const uint8_t* text, int len)
     }
     ESP_LOGI("LYRIC", "meta id=%d text=%s", id, buf);
     if (id == ESP_AVRC_MD_ATTR_TITLE) {
+        if (s_lyric_mode && s_title[0]) {
+            /* Lyric mode: TITLE is the current lyric line. Display it NOW,
+               do not wait for ARTIST -- that frame can be missing/garbled
+               and would drop this line entirely. */
+            snprintf(s_lyric, sizeof(s_lyric), "%s", buf);
+            g_lyric_reset = 1;
+            pend_title[0] = 0;
+            return;
+        }
         snprintf(pend_title, sizeof(pend_title), "%s", buf);
         commit_meta_pair();
     } else if (id == ESP_AVRC_MD_ATTR_ARTIST) {
@@ -609,6 +620,7 @@ static void bt_app_avrc_ct_evt_hdl(uint16_t event, void *param)
             /* Keep previous song/artist on screen until new metadata arrives,
                otherwise the display falls back to "BT PLAY" for a moment. */
             s_lyric[0] = 0;
+            s_lyric_mode = 0;
             g_lyric_reset = 1;
             pend_title[0] = pend_artist[0] = 0;
             song_pending = 1;
