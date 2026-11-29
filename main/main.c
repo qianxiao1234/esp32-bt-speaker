@@ -44,38 +44,19 @@ static int song_pending = 0;  /* set on track change, allow one song refresh */
 static volatile int g_lyric_reset = 0;  /* set when a new lyric line arrives */
 static int s_lyric_mode = 0;  /* 1 = ARTIST frames carry "song - singer"; TITLE is lyric */
 
-/* Find any dash-like separator regardless of App:
-   ASCII '-' (0x2D), en/em dash U+2013/2014 (E2 80 93/94), fullwidth '－'
-   (EF BC 8D). Returns pointer to first match and its byte length. */
-static char* find_dash(char* str, int* seplen)
+/* Find " — " (em dash U+2014, UTF-8 E2 80 94) used by Qishui Music. */
+static char* find_emdash_sep(char* str)
 {
     size_t len = strlen(str);
-    for (size_t i = 0; i < len; ) {
-        unsigned char c = (unsigned char)str[i];
-        if (c == '-') { *seplen = 1; return str + i; }
-        if (i + 2 < len && c == 0xE2 && (unsigned char)str[i+1] == 0x80 &&
-            ((unsigned char)str[i+2] == 0x93 || (unsigned char)str[i+2] == 0x94)) {
-            *seplen = 3; return str + i;
-        }
-        if (i + 2 < len && c == 0xEF && (unsigned char)str[i+1] == 0xBC &&
-            (unsigned char)str[i+2] == 0x8D) { *seplen = 3; return str + i; }
-        if      (c < 0x80)           i += 1;
-        else if ((c & 0xE0) == 0xC0) i += 2;
-        else if ((c & 0xF0) == 0xE0) i += 3;
-        else if ((c & 0xF8) == 0xF0) i += 4;
-        else                         i += 1;
+    for (size_t i = 0; i + 4 < len; i++) {
+        if ((unsigned char)str[i]   == 0x20 &&
+            (unsigned char)str[i+1] == 0xE2 &&
+            (unsigned char)str[i+2] == 0x80 &&
+            (unsigned char)str[i+3] == 0x94 &&
+            (unsigned char)str[i+4] == 0x20)
+            return str + i;
     }
-    *seplen = 0;
     return NULL;
-}
-
-/* Trim leading/trailing ASCII spaces in place; return trimmed pointer. */
-static char* trim_sp(char* s)
-{
-    while (*s == ' ') s++;
-    char* e = s + strlen(s);
-    while (e > s && *(e-1) == ' ') *(--e) = 0;
-    return s;
 }
 
 static void commit_meta_pair(void)
@@ -84,61 +65,45 @@ static void commit_meta_pair(void)
        TITLE could be shown alone before its ARTIST partner arrives. */
     if (!pend_title[0] || !pend_artist[0]) return;
 
-    /* Lyric frames pack "song/singer" into ARTIST (TITLE = lyric line).
-       Universal split: find any dash, take both sides, strip spaces.
-       Direction rule (covers all observed Apps):
-         leading dash (" - singer - song", Salt) -> singer FIRST
-         tight dash   ("singer-song", Kugou)     -> singer FIRST
-         spaced dash  ("song - singer", NetEase) -> song FIRST
-         em/en dash   ("song — singer", Qishui)  -> song FIRST
-       Song/artist are rewritten only on track change -- never per lyric line. */
-    int seplen = 0;
-    char* sep = find_dash(pend_artist, &seplen);
+    /* Lyric frames from music apps pack "song/singer" into ARTIST while
+       TITLE holds the current lyric line. Two observed formats:
+         NetEase : "song - singer"  (spaced dash, song FIRST)
+         Kugou   : "singer-song"    (tight dash,  singer FIRST)
+       Only the lyric changes line by line -- NEVER rewrite song/artist unless
+       still empty (prevents flicker/garble and position swaps). */
+    /* sep_kind: 1=NetEase "song - singer", 2=Qishui "song — singer",
+                 3=Kugou "singer-song" */
+    /* Salt Player (椒盐音乐): ARTIST = " - singer - song" (leading " - ",
+       singer FIRST). Strip the leading separator and flag singer-first order. */
+    char* a = pend_artist;
+    int salt = 0;
+    if (strncmp(a, " - ", 3) == 0) { a += 3; salt = 1; }
+
+    char* sep = strstr(a, " - ");
+    int sep_kind = sep ? 1 : 0;
+    if (!sep) { sep = find_emdash_sep(a); sep_kind = sep ? 2 : 0; }
+    if (!sep) { sep = strchr(a, '-');     sep_kind = sep ? 3 : 0; }
     if (sep) {
-        s_lyric_mode = 1;  /* from now TITLE alone is a lyric line */
+        s_lyric_mode = 1;  /* remember: from now on TITLE alone is a lyric line */
         snprintf(s_lyric, sizeof(s_lyric), "%s", pend_title);
         g_lyric_reset = 1;
         if (song_pending || !s_title[0] || !s_artist[0]) {
             song_pending = 0;
-
-            /* Leading dash? (everything before it is spaces) */
-            int leading = 1;
-            for (char* q = pend_artist; q < sep; q++)
-                if (*q != ' ') { leading = 0; break; }
-
-            char* a; char* b; int singer_first;
-            if (leading) {
-                /* Skip the leading dash, split at the NEXT one (Salt) */
-                *sep = 0;
-                int len2 = 0;
-                char* rest = sep + seplen;
-                char* sep2 = find_dash(rest, &len2);
-                if (sep2) { *sep2 = 0; b = trim_sp(sep2 + len2); }
-                else      { b = NULL; }
-                a = trim_sp(rest);
-                singer_first = 1;
-            } else {
-                /* Tight dash (no space on either side) => singer first */
-                int tight = ((sep > pend_artist && *(sep-1) != ' ') ||
-                             (*(sep+seplen) != ' ' && *(sep+seplen) != 0));
-                *sep = 0;
-                a = trim_sp(pend_artist);
-                b = trim_sp(sep + seplen);
-                singer_first = tight;
-            }
-            if (a[0] && b && b[0]) {
-                if (singer_first) {
-                    snprintf(s_artist, sizeof(s_artist), "%s", a);
-                    snprintf(s_title,  sizeof(s_title),  "%s", b);
-                } else {
-                    snprintf(s_title,  sizeof(s_title),  "%s", a);
-                    snprintf(s_artist, sizeof(s_artist), "%s", b);
-                }
+            *sep = 0;
+            if (salt || sep_kind == 3) {      /* Salt/Kugou: singer - song */
+                snprintf(s_artist, sizeof(s_artist), "%s", a);
+                snprintf(s_title,  sizeof(s_title),  "%s", sep + (sep_kind == 3 ? 1 : 3));
+            } else {                          /* NetEase/Qishui: song - singer */
+                snprintf(s_title,  sizeof(s_title),  "%s", a);
+                snprintf(s_artist, sizeof(s_artist), "%s",
+                         sep + (sep_kind == 2 ? 5 : 3));  /* skip " — " / " - " */
             }
         }
     } else {
-        /* Normal frame: TITLE = song, ARTIST = singer. */
+        /* Normal frame: TITLE = song, ARTIST = singer => REAL song change.
+           Clear the previous song's lyric now (deferred from TRACK_CHANGE). */
         s_lyric_mode = 0;
+        s_lyric[0] = 0;
         if (strcmp(s_title, pend_title) != 0)
             snprintf(s_title, sizeof(s_title), "%s", pend_title);
         if (strcmp(s_artist, pend_artist) != 0)
@@ -171,6 +136,7 @@ static int valid_utf8(const char* str, int n)
 static void disp_task(void* arg)
 {
     int lyric_off = 0;                 /* marquee offset, lyric row only */
+    int lyric_hold = 0;                /* ticks to pause before scrolling new lyric */
     const int ypos[3] = {4, 30, 56};   /* title / artist / lyric */
     const uint16_t cols[3] = {C_WHITE, C_CYAN, C_GREEN};
 
@@ -184,16 +150,22 @@ static void disp_task(void* arg)
             if (s_artist[0]) bt_disp_text_utf8(s_artist, 2, ypos[1], cols[1]);
             /* Row 3: lyric -- scroll only this row when it overflows. */
             if (s_lyric[0]) {
-                if (g_lyric_reset) { lyric_off = 0; g_lyric_reset = 0; }
+                if (g_lyric_reset) { lyric_off = 0; g_lyric_reset = 0; lyric_hold = 5; }
                 int w = bt_disp_text_width_utf8(s_lyric);
                 if (w > LCD_W - 4) {
                     /* Scroll left until the last char is right-aligned, then STOP.
                        Speed grows with length so long lines don't crawl. */
                     int off_max = w - (LCD_W - 4);
                     if (lyric_off > off_max) lyric_off = off_max;
-                    int speed = 1 + w / 100;   /* ~3px @200, ~5px @400 */
+                    int speed = 1 + w / 80;   /* ~4px @200, ~6px @400 */
                     bt_disp_text_utf8(s_lyric, 2 - lyric_off, ypos[2], cols[2]);
-                    if (lyric_off < off_max) lyric_off += speed;
+                    /* Hold the start of a new lyric for 500ms (5 ticks) before
+                       scrolling; speed itself unchanged. */
+                    if (lyric_hold > 0) {
+                        lyric_hold--;
+                    } else if (lyric_off < off_max) {
+                        lyric_off += speed;
+                    }
                     /* else: stay at off_max (right-aligned, stopped) */
                 } else {
                     bt_disp_text_utf8(s_lyric, 2, ypos[2], cols[2]);
@@ -239,13 +211,12 @@ static void store_metadata(uint8_t id, const uint8_t* text, int len)
     ESP_LOGI("LYRIC", "meta id=%d text=%s", id, buf);
     if (id == ESP_AVRC_MD_ATTR_TITLE) {
         if (s_lyric_mode && s_title[0]) {
-            /* Lyric mode: TITLE is the current lyric line. Display it NOW,
-               do not wait for ARTIST -- that frame can be missing/garbled
-               and would drop this line entirely. */
+            /* Lyric mode: show TITLE immediately (ARTIST may be missing).
+               Keep pend_title so a following ARTIST still reaches
+               commit_meta_pair: a lyric frame (dash) keeps song/artist,
+               a normal frame (no dash, e.g. after App switch) updates them. */
             snprintf(s_lyric, sizeof(s_lyric), "%s", buf);
             g_lyric_reset = 1;
-            pend_title[0] = 0;
-            return;
         }
         snprintf(pend_title, sizeof(pend_title), "%s", buf);
         commit_meta_pair();
@@ -659,11 +630,10 @@ static void bt_app_avrc_ct_evt_hdl(uint16_t event, void *param)
         bt_avrc_common_ct_evt_def_hdl(event, param);
         bt_avrc_common_ct_notify_evt_handler(rc->change_ntf.event_id, &rc->change_ntf.event_parameter);
         if (rc->change_ntf.event_id == ESP_AVRC_RN_TRACK_CHANGE) {
-            /* Drop previous song's info before asking for the new one */
-            /* Keep previous song/artist on screen until new metadata arrives,
-               otherwise the display falls back to "BT PLAY" for a moment. */
-            s_lyric[0] = 0;
-            s_lyric_mode = 0;
+            /* Deferred clear: many Apps emit TRACK_CHANGE for EVERY lyric line.
+               Never clear s_lyric / s_lyric_mode here -- a TITLE-only lyric
+               line would be dropped. A REAL song change is detected in
+               commit_meta_pair's normal-frame branch, which clears the lyric. */
             g_lyric_reset = 1;
             pend_title[0] = pend_artist[0] = 0;
             song_pending = 1;
