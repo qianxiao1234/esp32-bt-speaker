@@ -73,10 +73,16 @@ static void commit_meta_pair(void)
        still empty (prevents flicker/garble and position swaps). */
     /* sep_kind: 1=NetEase "song - singer", 2=Qishui "song — singer",
                  3=Kugou "singer-song" */
-    char* sep = strstr(pend_artist, " - ");
+    /* Salt Player (椒盐音乐): ARTIST = " - singer - song" (leading " - ",
+       singer FIRST). Strip the leading separator and flag singer-first order. */
+    char* a = pend_artist;
+    int salt = 0;
+    if (strncmp(a, " - ", 3) == 0) { a += 3; salt = 1; }
+
+    char* sep = strstr(a, " - ");
     int sep_kind = sep ? 1 : 0;
-    if (!sep) { sep = find_emdash_sep(pend_artist); sep_kind = sep ? 2 : 0; }
-    if (!sep) { sep = strchr(pend_artist, '-');     sep_kind = sep ? 3 : 0; }
+    if (!sep) { sep = find_emdash_sep(a); sep_kind = sep ? 2 : 0; }
+    if (!sep) { sep = strchr(a, '-');     sep_kind = sep ? 3 : 0; }
     if (sep) {
         s_lyric_mode = 1;  /* remember: from now on TITLE alone is a lyric line */
         snprintf(s_lyric, sizeof(s_lyric), "%s", pend_title);
@@ -84,11 +90,11 @@ static void commit_meta_pair(void)
         if (song_pending || !s_title[0] || !s_artist[0]) {
             song_pending = 0;
             *sep = 0;
-            if (sep_kind == 3) {              /* Kugou: singer-song */
-                snprintf(s_artist, sizeof(s_artist), "%s", pend_artist);
-                snprintf(s_title,  sizeof(s_title),  "%s", sep + 1);
+            if (salt || sep_kind == 3) {      /* Salt/Kugou: singer - song */
+                snprintf(s_artist, sizeof(s_artist), "%s", a);
+                snprintf(s_title,  sizeof(s_title),  "%s", sep + (sep_kind == 3 ? 1 : 3));
             } else {                          /* NetEase/Qishui: song - singer */
-                snprintf(s_title,  sizeof(s_title),  "%s", pend_artist);
+                snprintf(s_title,  sizeof(s_title),  "%s", a);
                 snprintf(s_artist, sizeof(s_artist), "%s",
                          sep + (sep_kind == 2 ? 5 : 3));  /* skip " — " / " - " */
             }
