@@ -501,7 +501,12 @@ static void bt_app_a2d_evt_hdl(uint16_t event, void *param)
     case ESP_A2D_PROF_STATE_EVT: {
         if (ESP_A2D_INIT_SUCCESS == a2d->a2d_prof_stat.init_state) {
             ESP_LOGI(BT_AV_TAG, "A2DP PROF STATE: Init Complete");
-#if CONFIG_EXAMPLE_A2DP_SINK_USE_EXTERNAL_CODEC
+            /* Advertise high-quality SBC capability (max_bitpool=250) for
+               ALL builds, including internal decode. Previously this was
+               gated behind USE_EXTERNAL_CODEC, so internal-decode builds fell
+               back to the stack default (max_bitpool=53) -> muddy audio.
+               Registering a SBC SEP only widens what we accept; the source
+               ultimately picks the bitpool. */
             esp_a2d_mcc_t mcc = {0};
             mcc.type = ESP_A2D_MCT_SBC;
             mcc.cie.sbc_info.samp_freq = ESP_A2D_SBC_CIE_SF_16K |
@@ -521,7 +526,6 @@ static void bt_app_a2d_evt_hdl(uint16_t event, void *param)
             mcc.cie.sbc_info.max_bitpool = 250;
             mcc.cie.sbc_info.min_bitpool = 2;
             ESP_ERROR_CHECK(esp_a2d_sink_register_stream_endpoint(0, &mcc));
-#endif
             /* Get the default value of the delay value */
             esp_a2d_sink_get_delay_value();
         } else {

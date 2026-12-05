@@ -11,8 +11,8 @@
 #define PIN_RST  19
 #define PIN_CS   5
 #define PIN_BL   22
-#define XOFF 0
-#define YOFF 24
+#define XOFF 1
+#define YOFF 26
 #define MADCTL 0x68
 
 static const char* TAG = "DISP";
@@ -83,7 +83,7 @@ void bt_disp_init(void)
     const uint8_t c3[]={0x8a,0x2a}; cmd(0xC3,c3,2);
     const uint8_t c4[]={0x8a,0xee}; cmd(0xC4,c4,2);
     const uint8_t c5[]={0x0e}; cmd(0xC5,c5,1);
-    cmd(0x20,NULL,0);
+    cmd(0x21,NULL,0);   /* INVON：这块 0.96 屏需要颜色反转 */
     const uint8_t mad[]={MADCTL}; cmd(0x36,mad,1);
     const uint8_t col[]={0x05}; cmd(0x3A,col,1);
     const uint8_t e0[]={0x02,0x1c,0x07,0x12,0x37,0x32,0x29,0x2d,0x29,0x25,0x2b,0x39,0x00,0x01,0x03,0x10}; cmd(0xE0,e0,16);
