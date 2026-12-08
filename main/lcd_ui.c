@@ -10,6 +10,7 @@ static char s_title[160];
 static char s_artist[160];
 static char s_lyric[160];
 static char s_bt_state[32] = "BT WAIT";
+static volatile uint8_t s_volume = 100;
 static TaskHandle_t s_task;
 static volatile bool s_reset_scroll;
 
@@ -22,6 +23,13 @@ void lcd_ui_set_bt_state(const char *state)
 {
     if (!state) return;
     strlcpy(s_bt_state, state, sizeof(s_bt_state));
+    notify_ui();
+}
+
+void lcd_ui_set_volume(uint8_t volume_percent)
+{
+    if (volume_percent > 100) volume_percent = 100;
+    s_volume = volume_percent;
     notify_ui();
 }
 
@@ -75,6 +83,13 @@ static bool draw_once(int *off, int *hold)
         else if (!strcmp(s_bt_state, "BT PLAY")) c = C_GREEN;
         bt_disp_text_utf8(s_bt_state, 2, 32, c);
     }
+
+    /* Bottom 2px cyan volume bar, left-aligned, full width = 100%. */
+    if (s_volume > 0) {
+        int w = (int)((uint32_t)LCD_W * s_volume / 100u);
+        bt_disp_rect(0, LCD_H - 2, w, 2, C_CYAN);
+    }
+
     bt_disp_show();
     return scrolling;
 }

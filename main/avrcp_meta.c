@@ -8,6 +8,7 @@
 #include "avrcp_utils_tags.h"
 #include "avrcp_common_utils.h"
 #include "lcd_ui.h"
+#include "audio_out.h"
 
 static char s_title[160] = "";
 static char s_artist[160] = "";
@@ -226,14 +227,60 @@ static void bt_app_rc_ct_cb(esp_avrc_ct_cb_event_t event, esp_avrc_ct_cb_param_t
 }
 
 
+/* Handle AVRCP absolute volume ourselves: IDF's avrcp_common_utils only
+   logs the command and never applies it, leaving I2S at full scale. */
+static void bt_app_avrc_tg_vol_evt_hdl(uint16_t event, void *param)
+{
+    esp_avrc_tg_cb_param_t *rc = (esp_avrc_tg_cb_param_t *)param;
+
+    switch (event) {
+    case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT: {
+        uint8_t vol = rc->set_abs_vol.volume;
+        audio_out_set_volume(vol);
+        break;
+    }
+    case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT: {
+        /* Keep the IDF logging handler, then apply VOL_UP/VOL_DOWN locally
+           for phones that use passthrough instead of absolute volume. */
+        bt_avrc_common_tg_evt_def_hdl(event, param);
+        uint8_t key = rc->psth_cmd.key_code;
+        if (key == ESP_AVRC_PT_CMD_VOL_UP || key == ESP_AVRC_PT_CMD_VOL_DOWN) {
+            int vol = (int)audio_out_get_volume();
+            vol += (key == ESP_AVRC_PT_CMD_VOL_UP) ? 8 : -8;
+            if (vol < 0) vol = 0;
+            if (vol > 0x7f) vol = 0x7f;
+            audio_out_set_volume((uint8_t)vol);
+        }
+        break;
+    }
+    case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT: {
+        if (rc->reg_ntf.event_id == ESP_AVRC_RN_VOLUME_CHANGE) {
+            esp_avrc_rn_param_t rn = {.volume = audio_out_get_volume()};
+            esp_err_t err = esp_avrc_tg_send_rn_rsp(
+                ESP_AVRC_RN_VOLUME_CHANGE, ESP_AVRC_RN_RSP_INTERIM, &rn);
+            ESP_LOGI(BT_RC_TG_TAG, "volume notify interim, vol=%d, err=%d",
+                     (int)rn.volume, (int)err);
+        }
+        break;
+    }
+    default:
+        break;
+    }
+}
+
 static void bt_app_rc_tg_cb(esp_avrc_tg_cb_event_t event, esp_avrc_tg_cb_param_t *param)
 {
     switch (event) {
-    case ESP_AVRC_TG_CONNECTION_STATE_EVT:
-    case ESP_AVRC_TG_REMOTE_FEATURES_EVT:
-    case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT:
     case ESP_AVRC_TG_SET_ABSOLUTE_VOLUME_CMD_EVT:
     case ESP_AVRC_TG_REGISTER_NOTIFICATION_EVT:
+    case ESP_AVRC_TG_PASSTHROUGH_CMD_EVT: {
+        if (!bt_app_work_dispatch(bt_app_avrc_tg_vol_evt_hdl, event, param, sizeof(esp_avrc_tg_cb_param_t), NULL, NULL)) {
+            ESP_LOGE(BT_RC_TG_TAG, "TG volume event %d dispatch failed", event);
+        }
+        break;
+    }
+    case ESP_AVRC_TG_CONNECTION_STATE_EVT:
+    case ESP_AVRC_TG_REMOTE_FEATURES_EVT:
     case ESP_AVRC_TG_SET_PLAYER_APP_VALUE_EVT:
     case ESP_AVRC_TG_PROF_STATE_EVT: {
         if (!bt_app_work_dispatch(bt_avrc_common_tg_evt_def_hdl, event, param, sizeof(esp_avrc_tg_cb_param_t), NULL, NULL)) {

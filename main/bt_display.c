@@ -102,6 +102,13 @@ static void pixel(int x, int y, uint16_t c)
     fb[y*LCD_W+x] = c;
 }
 
+void bt_disp_rect(int x, int y, int w, int h, uint16_t color)
+{
+    for (int yy = y; yy < y + h; yy++) {
+        for (int xx = x; xx < x + w; xx++) pixel(xx, yy, color);
+    }
+}
+
 /* Advance width: narrow (ASCII/Latin/punctuation) = 8px, CJK = 16px.
    Unifont renders both in a 16px-tall cell, so text stays equal height. */
 static int cp_advance(uint32_t cp)

@@ -22,6 +22,7 @@
 
 void bt_disp_init(void);
 void bt_disp_fill(uint16_t color);
+void bt_disp_rect(int x, int y, int w, int h, uint16_t color);
 int  bt_disp_text_utf8(const char* s, int x, int y, uint16_t color);
 int  bt_disp_text_width_utf8(const char* s);
 void bt_disp_show(void);
